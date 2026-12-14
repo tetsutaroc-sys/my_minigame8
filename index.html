@@ -3,16 +3,16 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-<title>Stealth Assassin</title>
+<title>Stealth Assassin - Maze & Vision</title>
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; user-select: none; -webkit-user-select: none; }
-  body { background: #0f172a; overflow: hidden; font-family: system-ui, -apple-system, sans-serif; touch-action: none; }
+  body { background: #070b14; overflow: hidden; font-family: system-ui, -apple-system, sans-serif; touch-action: none; }
   canvas { display: block; width: 100vw; height: 100vh; }
   #hud {
     position: fixed; top: 18px; left: 20px; right: 20px;
     display: flex; justify-content: space-between; align-items: flex-start;
     color: #f8fafc; pointer-events: none; z-index: 5;
-    text-shadow: 0 2px 6px rgba(0,0,0,0.75);
+    text-shadow: 0 2px 6px rgba(0,0,0,0.85);
   }
   #score { font-size: 30px; font-weight: 800; line-height: 1.1; }
   #sub { font-size: 13px; color: #94a3b8; margin-top: 2px; }
@@ -20,12 +20,12 @@
   #overlay {
     position: fixed; inset: 0; display: flex; flex-direction: column;
     align-items: center; justify-content: center; color: #fff;
-    background: rgba(15, 23, 42, 0.84); text-align: center; padding: 24px; z-index: 10;
+    background: rgba(7, 11, 20, 0.86); text-align: center; padding: 24px; z-index: 10;
   }
   #overlay h1 { font-size: 34px; margin-bottom: 12px; letter-spacing: 1px; }
   #overlay p { font-size: 15px; color: #cbd5e1; margin-bottom: 24px; line-height: 1.75; }
   #overlay button {
-    padding: 14px 38px; font-size: 18px; font-weight: bold; color: #0f172a;
+    padding: 14px 38px; font-size: 18px; font-weight: bold; color: #070b14;
     background: #38bdf8; border: none; border-radius: 999px; cursor: pointer;
     box-shadow: 0 4px 16px rgba(56, 189, 248, 0.45);
   }
@@ -45,8 +45,8 @@
   <h1>SHADOW ASSASSIN</h1>
   <p>
     <strong>ドラッグ / 矢印キー(WASD)</strong> で移動・<strong>離すと停止</strong><br>
-    敵の<strong>視界ライト</strong>を避けて背後から近づき、一撃で倒そう！<br>
-    壁で視線を切るのがコツ。全滅で次のWAVEへ！
+    壁で遮られた<strong>視界ライト</strong>の死角を突き、背後から一撃！<br>
+    暗いエリア（壁の裏）を活かして潜入しよう。
   </p>
   <button id="startBtn" type="button">START</button>
 </div>
@@ -57,6 +57,10 @@
 (() => {
   const canvas = document.getElementById('game');
   const ctx = canvas.getContext('2d');
+  // 視界＆暗闇マスク用のオフスクリーンキャンバス
+  const lightCanvas = document.createElement('canvas');
+  const lctx = lightCanvas.getContext('2d');
+
   const scoreEl = document.getElementById('score');
   const subEl = document.getElementById('sub');
   const waveEl = document.getElementById('wave');
@@ -67,6 +71,8 @@
   function resize() {
     W = canvas.width = window.innerWidth || 800;
     H = canvas.height = window.innerHeight || 600;
+    lightCanvas.width = W;
+    lightCanvas.height = H;
   }
   window.addEventListener('resize', resize);
   resize();
@@ -74,15 +80,15 @@
   let state = 'title'; // 'title' | 'play' | 'gameover'
   let bestScore = 0;
   try {
-    bestScore = Number(localStorage.getItem('assassin_best') || 0);
+    bestScore = Number(localStorage.getItem('assassin_best_v2') || 0);
   } catch (_) {}
   if (subEl) subEl.textContent = `BEST: ${bestScore}`;
 
-  const ARENA_W = 1100;
-  const ARENA_H = 760;
-  const PLAYER_SPEED = 4.6;
-  const VISION_RANGE = 230;
-  const VISION_HALF_ANGLE = Math.PI * 0.24; // 約43度（合計約86度）
+  const ARENA_W = 1400;
+  const ARENA_H = 1000;
+  const PLAYER_SPEED = 4.7;
+  const VISION_RANGE = 270;
+  const VISION_HALF_ANGLE = Math.PI * 0.25; // 約45度（合計90度）
 
   let score = 0;
   let wave = 1;
@@ -95,7 +101,6 @@
   let camX = 0, camY = 0;
   let shake = 0;
 
-  // 入力状態
   const keys = { up: false, down: false, left: false, right: false };
   let pointerActive = false;
   let pointerOrigin = { x: 0, y: 0 };
@@ -107,7 +112,6 @@
     return a;
   }
 
-  // 円と矩形の押し出し衝突解決
   function resolveCircleRect(circle, rect) {
     const closestX = Math.max(rect.x, Math.min(circle.x, rect.x + rect.w));
     const closestY = Math.max(rect.y, Math.min(circle.y, rect.y + rect.h));
@@ -122,7 +126,6 @@
         circle.x += (dx / dist) * overlap;
         circle.y += (dy / dist) * overlap;
       } else {
-        // 中心が矩形内部に入った場合
         const leftPen = Math.abs(circle.x - rect.x);
         const rightPen = Math.abs(rect.x + rect.w - circle.x);
         const topPen = Math.abs(circle.y - rect.y);
@@ -138,78 +141,156 @@
     return false;
   }
 
-  // 線分と矩形の交差判定（視線が壁で遮られるか）
-  function segmentIntersectsRect(x1, y1, x2, y2, r) {
-    const minX = Math.min(x1, x2);
-    const maxX = Math.max(x1, x2);
-    const minY = Math.min(y1, y2);
-    const maxY = Math.max(y1, y2);
-    if (maxX < r.x || minX > r.x + r.w || maxY < r.y || minY > r.y + r.h) {
-      return false;
+  // レイ（光線）と矩形の交差距離を返す（交差しなければ maxDist）
+  function rayRectDistance(ox, oy, dx, dy, maxDist, r) {
+    let tmin = 0;
+    let tmax = maxDist;
+
+    if (Math.abs(dx) < 1e-8) {
+      if (ox < r.x || ox > r.x + r.w) return maxDist;
+    } else {
+      const invD = 1 / dx;
+      let t1 = (r.x - ox) * invD;
+      let t2 = (r.x + r.w - ox) * invD;
+      if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+      tmin = Math.max(tmin, t1);
+      tmax = Math.min(tmax, t2);
+      if (tmin > tmax) return maxDist;
     }
-    // 複数のサンプリング点で壁内を通過するかチェック
-    const steps = 14;
-    for (let i = 1; i < steps; i++) {
-      const t = i / steps;
-      const px = x1 + (x2 - x1) * t;
-      const py = y1 + (y2 - y1) * t;
-      if (px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h) {
-        return true;
+
+    if (Math.abs(dy) < 1e-8) {
+      if (oy < r.y || oy > r.y + r.h) return maxDist;
+    } else {
+      const invD = 1 / dy;
+      let t1 = (r.y - oy) * invD;
+      let t2 = (r.y + r.h - oy) * invD;
+      if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+      tmin = Math.max(tmin, t1);
+      tmax = Math.min(tmax, t2);
+      if (tmin > tmax) return maxDist;
+    }
+
+    return tmin >= 0 ? Math.min(tmin, maxDist) : maxDist;
+  }
+
+  // 指定角度のレイが壁に当たるまでの到達点 {x, y, hit} を返す
+  function castRay(ox, oy, angle, maxDist) {
+    const dx = Math.cos(angle);
+    const dy = Math.sin(angle);
+    let closest = maxDist;
+    let hit = false;
+
+    for (const w of walls) {
+      const d = rayRectDistance(ox, oy, dx, dy, closest, w);
+      if (d < closest) {
+        closest = d;
+        hit = true;
       }
     }
-    return false;
+    return {
+      x: ox + dx * closest,
+      y: oy + dy * closest,
+      dist: closest,
+      hit
+    };
   }
 
   function hasLineOfSight(x1, y1, x2, y2) {
-    for (const w of walls) {
-      if (segmentIntersectsRect(x1, y1, x2, y2, w)) return false;
-    }
-    return true;
+    const dx = x2 - x1;
+    const dy = y2 - y1;
+    const dist = Math.hypot(dx, dy);
+    if (dist < 1) return true;
+    const angle = Math.atan2(dy, dx);
+    const hit = castRay(x1, y1, angle, dist);
+    return !hit.hit || hit.dist >= dist - 3;
   }
 
-  function buildWalls() {
-    walls = [
-      // 外周の壁
-      { x: 0, y: 0, w: ARENA_W, h: 20 },
-      { x: 0, y: ARENA_H - 20, w: ARENA_W, h: 20 },
-      { x: 0, y: 0, w: 20, h: ARENA_H },
-      { x: ARENA_W - 20, y: 0, w: 20, h: ARENA_H },
-      // 遮蔽物（柱・壁）
-      { x: 240, y: 170, w: 150, h: 36 },
-      { x: 710, y: 170, w: 150, h: 36 },
-      { x: 485, y: 310, w: 130, h: 130 },
-      { x: 240, y: 540, w: 150, h: 36 },
-      { x: 710, y: 540, w: 150, h: 36 }
+  // 入り組んだマップ構造（ウェーブごとにレイアウト変更）
+  function buildWalls(wNum) {
+    const outer = [
+      { x: 0, y: 0, w: ARENA_W, h: 24 },
+      { x: 0, y: ARENA_H - 24, w: ARENA_W, h: 24 },
+      { x: 0, y: 0, w: 24, h: ARENA_H },
+      { x: ARENA_W - 24, y: 0, w: 24, h: ARENA_H }
     ];
+
+    if (wNum % 2 === 1) {
+      // レイアウトA：回廊＆小部屋＋L字壁が入り組んだ迷路風フロア
+      walls = outer.concat([
+        // 左上エリアの区画
+        { x: 180, y: 24, w: 32, h: 220 },
+        { x: 180, y: 244, w: 170, h: 32 },
+        { x: 350, y: 130, w: 32, h: 146 },
+
+        // 右上エリアの区画
+        { x: 960, y: 24, w: 32, h: 190 },
+        { x: 830, y: 214, w: 162, h: 32 },
+        { x: 1120, y: 180, w: 150, h: 32 },
+
+        // 中央のコの字＆柱の入り組んだ構造
+        { x: 520, y: 340, w: 360, h: 32 },
+        { x: 520, y: 372, w: 32, h: 130 },
+        { x: 848, y: 372, w: 32, h: 130 },
+        { x: 630, y: 570, w: 140, h: 32 },
+
+        // 下部回廊の仕切り
+        { x: 180, y: 690, w: 32, h: 190 },
+        { x: 212, y: 690, w: 190, h: 32 },
+        { x: 990, y: 660, w: 32, h: 220 },
+        { x: 820, y: 740, w: 170, h: 32 },
+        { x: 540, y: 790, w: 160, h: 32 }
+      ]);
+    } else {
+      // レイアウトB：ジグザグ通路＆十字ブロック構成
+      walls = outer.concat([
+        { x: 220, y: 160, w: 260, h: 32 },
+        { x: 220, y: 192, w: 32, h: 210 },
+        { x: 640, y: 24, w: 32, h: 220 },
+        { x: 920, y: 150, w: 250, h: 32 },
+        { x: 1138, y: 182, w: 32, h: 220 },
+
+        { x: 420, y: 430, w: 140, h: 140 },
+        { x: 840, y: 430, w: 140, h: 140 },
+        { x: 660, y: 380, w: 80, h: 80 },
+
+        { x: 200, y: 620, w: 32, h: 210 },
+        { x: 232, y: 800, w: 250, h: 32 },
+        { x: 640, y: 680, w: 32, h: 296 },
+        { x: 920, y: 720, w: 260, h: 32 },
+        { x: 1148, y: 560, w: 32, h: 192 }
+      ]);
+    }
   }
 
   function spawnWave(wNum) {
+    buildWalls(wNum);
     enemies = [];
     bullets = [];
-    const count = Math.min(9, 3 + wNum);
+    const count = Math.min(10, 4 + wNum);
     const spawnPoints = [
-      { x: 220, y: 110, dir: 0 },
-      { x: 880, y: 110, dir: Math.PI },
-      { x: 220, y: 650, dir: 0 },
-      { x: 880, y: 650, dir: Math.PI },
-      { x: 550, y: 110, dir: Math.PI / 2 },
-      { x: 550, y: 650, dir: -Math.PI / 2 },
-      { x: 130, y: 380, dir: 0 },
-      { x: 970, y: 380, dir: Math.PI },
-      { x: 550, y: 240, dir: 0 }
+      { x: 105, y: 105, dir: 0 },
+      { x: 1280, y: 105, dir: Math.PI },
+      { x: 105, y: 890, dir: 0 },
+      { x: 1280, y: 890, dir: Math.PI },
+      { x: 700, y: 120, dir: Math.PI / 2 },
+      { x: 700, y: 880, dir: -Math.PI / 2 },
+      { x: 110, y: 500, dir: 0 },
+      { x: 1290, y: 500, dir: Math.PI },
+      { x: 460, y: 290, dir: Math.PI / 2 },
+      { x: 940, y: 620, dir: -Math.PI / 2 }
     ];
 
     for (let i = 0; i < count; i++) {
       const sp = spawnPoints[i % spawnPoints.length];
-      const baseAngle = sp.dir + (Math.random() - 0.5) * 0.6;
+      const baseAngle = sp.dir + (Math.random() - 0.5) * 0.5;
       enemies.push({
         x: sp.x,
         y: sp.y,
         r: 16,
         angle: baseAngle,
         patrolTargetAngle: baseAngle,
-        turnTimer: 40 + Math.floor(Math.random() * 80),
-        speed: Math.min(3.1, 1.45 + wNum * 0.14),
+        turnTimer: 45 + Math.floor(Math.random() * 85),
+        speed: Math.min(3.1, 1.45 + wNum * 0.13),
         alert: false,
         shootCooldown: 0
       });
@@ -223,7 +304,6 @@
     shake = 0;
     gems = [];
     particles = [];
-    buildWalls();
 
     player = {
       x: ARENA_W / 2,
@@ -257,7 +337,6 @@
     }
   }
 
-  // ポインター（ドラッグ移動・離すと停止）
   canvas.addEventListener('pointerdown', (e) => {
     if (state === 'title') {
       startPlay();
@@ -284,7 +363,6 @@
   window.addEventListener('pointerup', stopPointer);
   window.addEventListener('pointercancel', stopPointer);
 
-  // キーボード操作
   window.addEventListener('keydown', (e) => {
     if (state === 'title' && (e.key === 'Enter' || e.key === ' ')) {
       startPlay();
@@ -316,7 +394,7 @@
 
     if (score > bestScore) {
       bestScore = score;
-      try { localStorage.setItem('assassin_best', bestScore); } catch (_) {}
+      try { localStorage.setItem('assassin_best_v2', bestScore); } catch (_) {}
       if (subEl) subEl.textContent = `BEST: ${bestScore}`;
     }
 
@@ -336,7 +414,6 @@
     if (shake > 0) shake--;
     if (state !== 'play' || !player) return;
 
-    // 移動ベクトル計算
     let vx = 0, vy = 0;
     if (keys.left) vx -= 1;
     if (keys.right) vx += 1;
@@ -363,12 +440,10 @@
       player.angle = Math.atan2(vy, vx);
     }
 
-    // プレイヤーと壁の衝突
     for (const w of walls) {
       resolveCircleRect(player, w);
     }
 
-    // 敵の索敵・行動・撃破判定
     for (let i = enemies.length - 1; i >= 0; i--) {
       const en = enemies[i];
       const dx = player.x - en.x;
@@ -377,7 +452,6 @@
       const angleToPlayer = Math.atan2(dy, dx);
       const angleDiff = Math.abs(normalizeAngle(angleToPlayer - en.angle));
 
-      // 視界判定（距離・扇形角度・壁による遮蔽なし）
       const seesPlayer =
         dist <= VISION_RANGE &&
         angleDiff <= VISION_HALF_ANGLE &&
@@ -385,14 +459,12 @@
 
       if (seesPlayer) {
         en.alert = true;
-      } else if (dist > VISION_RANGE * 1.45 || !hasLineOfSight(en.x, en.y, player.x, player.y)) {
+      } else if (dist > VISION_RANGE * 1.4 || !hasLineOfSight(en.x, en.y, player.x, player.y)) {
         en.alert = false;
       }
 
-      // アサシンによる撃破判定（敵の視界外＆近接、または敵の背後から接近）
       const enemyFacingPlayer = Math.abs(normalizeAngle(en.angle - Math.atan2(player.y - en.y, player.x - en.x))) < Math.PI * 0.45;
       if (dist <= player.r + en.r + 16 && (!en.alert || !enemyFacingPlayer)) {
-        // テイクダウン成功！
         enemies.splice(i, 1);
         score += 100;
         if (scoreEl) scoreEl.textContent = String(score);
@@ -403,13 +475,14 @@
       }
 
       if (en.alert) {
-        // プレイヤーへ向かって向き直り、追尾＆射撃
         const diff = normalizeAngle(angleToPlayer - en.angle);
         en.angle = normalizeAngle(en.angle + Math.sign(diff) * Math.min(Math.abs(diff), 0.08));
 
         if (dist > 95) {
-          en.x += Math.cos(en.angle) * en.speed * 1.15;
-          en.y += Math.sin(en.angle) * en.speed * 1.15;
+          const nextX = en.x + Math.cos(en.angle) * en.speed * 1.15;
+          const nextY = en.y + Math.sin(en.angle) * en.speed * 1.15;
+          en.x = nextX;
+          en.y = nextY;
         }
 
         en.shootCooldown--;
@@ -426,7 +499,6 @@
           });
         }
       } else {
-        // 通常巡回
         en.turnTimer--;
         if (en.turnTimer <= 0) {
           en.turnTimer = 50 + Math.floor(Math.random() * 90);
@@ -439,17 +511,15 @@
         en.y += Math.sin(en.angle) * en.speed * 0.65;
       }
 
-      // 敵と壁の衝突（壁に当たったら向きを変える）
       let hitWall = false;
       for (const w of walls) {
         if (resolveCircleRect(en, w)) hitWall = true;
       }
       if (hitWall && !en.alert) {
-        en.patrolTargetAngle = normalizeAngle(en.angle + Math.PI * 0.7);
+        en.patrolTargetAngle = normalizeAngle(en.angle + Math.PI * 0.75);
       }
     }
 
-    // 敵弾の更新と被弾判定
     for (let i = bullets.length - 1; i >= 0; i--) {
       const b = bullets[i];
       b.x += b.vx;
@@ -478,7 +548,6 @@
       }
     }
 
-    // ジェム回収
     for (let i = gems.length - 1; i >= 0; i--) {
       const g = gems[i];
       g.pulse += 0.1;
@@ -490,7 +559,6 @@
       }
     }
 
-    // パーティクル更新
     for (let i = particles.length - 1; i >= 0; i--) {
       const p = particles[i];
       p.x += p.vx;
@@ -499,7 +567,6 @@
       if (p.life <= 0) particles.splice(i, 1);
     }
 
-    // 全滅で次のWAVEへ
     if (enemies.length === 0) {
       wave++;
       score += 200;
@@ -509,164 +576,27 @@
       spawnWave(wave);
     }
 
-    // カメラ追従（アリーナ中央〜プレイヤー追従）
     const targetCamX = player.x - W / 2;
     const targetCamY = player.y - H / 2;
     camX = ARENA_W <= W ? (ARENA_W - W) / 2 : Math.max(0, Math.min(ARENA_W - W, targetCamX));
     camY = ARENA_H <= H ? (ARENA_H - H) / 2 : Math.max(0, Math.min(ARENA_H - H, targetCamY));
   }
 
+  // レイキャストで壁に遮られた視界ポリゴンを返す
+  function computeVisionPolygon(en) {
+    const rays = 48;
+    const startA = en.angle - VISION_HALF_ANGLE;
+    const stepA = (VISION_HALF_ANGLE * 2) / rays;
+    const pts = [{ x: en.x, y: en.y }];
+
+    for (let i = 0; i <= rays; i++) {
+      const a = startA + stepA * i;
+      const hit = castRay(en.x, en.y, a, VISION_RANGE);
+      pts.push({ x: hit.x, y: hit.y });
+    }
+    return pts;
+  }
+
   function draw() {
-    ctx.fillStyle = '#090d16';
-    ctx.fillRect(0, 0, W, H);
-
-    ctx.save();
-    if (shake > 0) {
-      ctx.translate((Math.random() - 0.5) * shake, (Math.random() - 0.5) * shake);
-    }
-    ctx.translate(-camX, -camY);
-
-    // フロア描画
-    ctx.fillStyle = '#131c2e';
-    ctx.fillRect(0, 0, ARENA_W, ARENA_H);
-
-    // 床タイルグリッド
-    ctx.strokeStyle = 'rgba(148, 163, 184, 0.06)';
-    ctx.lineWidth = 1;
-    for (let x = 0; x <= ARENA_W; x += 60) {
-      ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, ARENA_H); ctx.stroke();
-    }
-    for (let y = 0; y <= ARENA_H; y += 60) {
-      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(ARENA_W, y); ctx.stroke();
-    }
-
-    // 壁描画
-    for (const w of walls) {
-      ctx.fillStyle = '#334155';
-      ctx.fillRect(w.x, w.y, w.w, w.h);
-      ctx.strokeStyle = '#64748b';
-      ctx.lineWidth = 2;
-      ctx.strokeRect(w.x, w.y, w.w, w.h);
-    }
-
-    // ジェム描画
-    for (const g of gems) {
-      const s = 1 + Math.sin(g.pulse) * 0.15;
-      ctx.save();
-      ctx.translate(g.x, g.y);
-      ctx.scale(s, s);
-      ctx.fillStyle = '#facc15';
-      ctx.beginPath();
-      ctx.moveTo(0, -g.r);
-      ctx.lineTo(g.r * 0.85, 0);
-      ctx.lineTo(0, g.r);
-      ctx.lineTo(-g.r * 0.85, 0);
-      ctx.closePath();
-      ctx.fill();
-      ctx.restore();
-    }
-
-    // 敵の視界扇形＆敵本体
-    for (const en of enemies) {
-      ctx.save();
-      ctx.beginPath();
-      ctx.moveTo(en.x, en.y);
-      ctx.arc(en.x, en.y, VISION_RANGE, en.angle - VISION_HALF_ANGLE, en.angle + VISION_HALF_ANGLE);
-      ctx.closePath();
-      ctx.fillStyle = en.alert ? 'rgba(239, 68, 68, 0.24)' : 'rgba(250, 204, 21, 0.14)';
-      ctx.fill();
-      ctx.restore();
-
-      // 敵本体
-      ctx.beginPath();
-      ctx.arc(en.x, en.y, en.r, 0, Math.PI * 2);
-      ctx.fillStyle = en.alert ? '#ef4444' : '#f97316';
-      ctx.fill();
-      ctx.lineWidth = 2.5;
-      ctx.strokeStyle = '#fff';
-      ctx.stroke();
-
-      // 向きインジケータ
-      ctx.beginPath();
-      ctx.moveTo(en.x, en.y);
-      ctx.lineTo(en.x + Math.cos(en.angle) * (en.r + 7), en.y + Math.sin(en.angle) * (en.r + 7));
-      ctx.strokeStyle = '#fef08a';
-      ctx.lineWidth = 3;
-      ctx.stroke();
-    }
-
-    // プレイヤー描画
-    if (player && state !== 'title') {
-      ctx.beginPath();
-      ctx.arc(player.x, player.y, player.r, 0, Math.PI * 2);
-      ctx.fillStyle = '#38bdf8';
-      ctx.fill();
-      ctx.lineWidth = 3;
-      ctx.strokeStyle = '#e0f2fe';
-      ctx.stroke();
-
-      // 進行方向インジケータ
-      ctx.beginPath();
-      ctx.moveTo(player.x, player.y);
-      ctx.lineTo(player.x + Math.cos(player.angle) * (player.r + 8), player.y + Math.sin(player.angle) * (player.r + 8));
-      ctx.strokeStyle = '#ffffff';
-      ctx.lineWidth = 3;
-      ctx.stroke();
-    }
-
-    // 敵弾描画
-    for (const b of bullets) {
-      ctx.beginPath();
-      ctx.arc(b.x, b.y, b.r, 0, Math.PI * 2);
-      ctx.fillStyle = '#fda4af';
-      ctx.fill();
-    }
-
-    // パーティクル描画
-    for (const p of particles) {
-      ctx.globalAlpha = p.life;
-      ctx.fillStyle = p.color;
-      ctx.beginPath();
-      ctx.arc(p.x, p.y, 3.5, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    ctx.globalAlpha = 1;
-
-    ctx.restore();
-
-    // スマホ用ドラッグジョイスティックの視覚表示
-    if (pointerActive && state === 'play') {
-      ctx.save();
-      ctx.beginPath();
-      ctx.arc(pointerOrigin.x, pointerOrigin.y, 34, 0, Math.PI * 2);
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.25)';
-      ctx.lineWidth = 2;
-      ctx.stroke();
-
-      const mag = Math.hypot(dragVec.x, dragVec.y);
-      const clamped = Math.min(34, mag);
-      const ang = Math.atan2(dragVec.y, dragVec.x);
-      ctx.beginPath();
-      ctx.arc(
-        pointerOrigin.x + Math.cos(ang) * clamped,
-        pointerOrigin.y + Math.sin(ang) * clamped,
-        14,
-        0,
-        Math.PI * 2
-      );
-      ctx.fillStyle = 'rgba(56, 189, 248, 0.55)';
-      ctx.fill();
-      ctx.restore();
-    }
-  }
-
-  function loop() {
-    update();
-    draw();
-    requestAnimationFrame(loop);
-  }
-  loop();
-})();
-</script>
-</body>
-</html>
+    ctx.fillStyle = '#070b14';
+    ctx
